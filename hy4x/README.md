@@ -53,12 +53,25 @@ single-stream incl. prefill) with aliases `qwen3.8-27b-t2/-t3/-t4`
 | Python venv | `~/vllm-lp` (Python 3.12) |
 | vLLM | **0.34.0** (the per-T compile-unit design is 0.34-specific) |
 | torch | 2.10-era cu13 build pulled in by vLLM |
-| `flashinfer-cubin` | 0.7.3 |
-| `flashinfer-jit-cache-sm80` | 0.7.3+cu130 ("sm80" covers all sm8x) |
-| `flashinfer-jit-cache` (shim) | 0.7.3+cu130 — **required**: without it `import flashinfer` fails with `module 'flashinfer_jit_cache' has no attribute '__version__'` |
+| `flashinfer-cubin` | 0.7.3 — public on **PyPI** (`pip install flashinfer-cubin==0.7.3`) |
+| `flashinfer-jit-cache-sm80` | 0.7.3+cu130 ("sm80" covers all sm8x) — public on the **flashinfer.ai cu130 wheel index** (`--extra-index-url https://flashinfer.ai/whl/cu130`) |
+| `flashinfer-jit-cache` (shim) | 0.7.3+cu130 — **required**: without it `import flashinfer` fails with `module 'flashinfer_jit_cache' has no attribute '__version__'`; same flashinfer.ai index |
 | weights | **downloaded, not self-quantized**: INT6-Flat (AutoRound, 6.6 bpw) 27B base from [`Minachist/Qwen3.8-27B-INT6-Flat-6.6bpw-AutoRound`](https://huggingface.co/Minachist/Qwen3.8-27B-INT6-Flat-6.6bpw-AutoRound) (ships its own `vllm-patch/` for the packed embeddings, which `patch_looped_int6.py` mirrors) + the adapter/MTP sidecar from [`sliderforthewin/Looped-Qwen3.8-27B`](https://huggingface.co/sliderforthewin/Looped-Qwen3.8-27B) |
 | KV cache | `fp8_e4m3` needs the FLASHINFER attention backend on sm86 (`30-fp8-kv.conf`); FlashInfer sampler must stay OFF (`20-no-flashinfer-sampler.conf`, its JIT would need nvcc inside the service) |
 
+
+**Offline fallback wheels** (kept on the deployment box at `/mnt/aimodels/models/_wheels/`,
+in case flashinfer.ai is unreachable; verify with SHA256 before installing):
+
+- `flashinfer_cubin-0.7.3-py3-none-any.whl` (1.76 GB) — `115b96065fa2dcc1674c74fcb0544ec2890a6fa4a8519b2251d1f6ab3d780093`
+- `flashinfer_jit_cache_sm80-0.7.3+cu130-cp39-abi3-manylinux_2_28_x86_64.whl` (160.7 MB) — `c04c3fd68343045ba9bcab52e6839c104577c7539cff6712df146b1ef639438b`
+
+Everything else in the stack (vLLM 0.34.0, torch cu13, NVIDIA CUDA runtime libs) is ordinary PyPI
+content. The per-request-T adapter checkpoint is `ckpt_200.safetensors` (+ `ckpt_200.json`, 251 MB)
+from the sliderforthewin v3.1 release; the MTP draft tensors (`model-mtp.safetensors`) and the
+model's own `vllm-patch/` ship **inside** the Minachist INT6 checkpoint download. vLLM's AOT compile
+cache (~10 GB in `~/.cache/vllm/`) is **not** needed — it is rebuilt on the first cold start
+(~5–11 min), after which warm starts are ~100 s.
 ## Reproducing from scratch
 
 1. Create the venv and install vLLM 0.34.0 + the three flashinfer packages above.
