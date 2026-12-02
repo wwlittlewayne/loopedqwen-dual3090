@@ -56,7 +56,7 @@ single-stream incl. prefill) with aliases `qwen3.8-27b-t2/-t3/-t4`
 | `flashinfer-cubin` | 0.7.3 |
 | `flashinfer-jit-cache-sm80` | 0.7.3+cu130 ("sm80" covers all sm8x) |
 | `flashinfer-jit-cache` (shim) | 0.7.3+cu130 — **required**: without it `import flashinfer` fails with `module 'flashinfer_jit_cache' has no attribute '__version__'` |
-| weights | INT6-Flat (AutoRound) 27B base + the adapter/MTP sidecar from [`sliderforthewin/Looped-Qwen3.8-27B`](https://huggingface.co/sliderforthewin/Looped-Qwen3.8-27B) |
+| weights | **downloaded, not self-quantized**: INT6-Flat (AutoRound, 6.6 bpw) 27B base from [`Minachist/Qwen3.8-27B-INT6-Flat-6.6bpw-AutoRound`](https://huggingface.co/Minachist/Qwen3.8-27B-INT6-Flat-6.6bpw-AutoRound) (ships its own `vllm-patch/` for the packed embeddings, which `patch_looped_int6.py` mirrors) + the adapter/MTP sidecar from [`sliderforthewin/Looped-Qwen3.8-27B`](https://huggingface.co/sliderforthewin/Looped-Qwen3.8-27B) |
 | KV cache | `fp8_e4m3` needs the FLASHINFER attention backend on sm86 (`30-fp8-kv.conf`); FlashInfer sampler must stay OFF (`20-no-flashinfer-sampler.conf`, its JIT would need nvcc inside the service) |
 
 ## Reproducing from scratch
