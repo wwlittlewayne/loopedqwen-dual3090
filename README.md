@@ -18,6 +18,82 @@
 
 ---
 
+## This Fork — hy4x: Production Serving on 2× RTX 3090
+
+> Upstream ships the vLLM plugin with `TP=1` only. This fork carries the serving-layer changes we run
+> in production on a dual-RTX-3090 box. The model's weights and quality-affecting logic are untouched
+> (beyond the adapter math needed for TP) — everything here is about *how* it is served.
+> Patchers and deployment files: [`hy4x/`](hy4x/README.md).
+
+### 1. Tensor parallelism — dual RTX 3090 (TP=2)
+
+The plugin hard-raised on `tensor_parallel_size != 1`: the per-pass LoRA adapter slices were computed
+in **full-dimension** coordinates, and row-parallel targets never all-reduced the adapter delta.
+This fork:
+
+- maps output slices onto each rank's shard (`SlicedLoRALinear.shard_slices_for_tp`: column-parallel
+  targets cut B, row-parallel targets cut A, positions mapped through the stacked section layout);
+- all-reduces the row-parallel delta *before* it is added (the base layer's own all-reduce happens first);
+- removes the `TP=1` restriction.
+
+Verified numerically: greedy decode TP=1 vs TP=2 differs by mean |Δlogprob| **0.0044**, the same
+order as a no-adapter control (0.0042) — i.e. the sharding itself is neutral.
+
+### 2. Per-request loop count (T) — "easy jobs cheap, hard jobs deep"
+
+T (passes over the core block, layers 24–39) used to be a server-wide constant. Now **each request
+picks its own T** via `SamplingParams.extra_args["looped_passes"]` (`vllm_xargs` in the chat API),
+clamped to the allocated maximum; gateways that rebuild requests and drop `vllm_xargs` (e.g. new-api)
+can use the `<model>-tK` model aliases instead (`qwen3.8-27b-t3` → 3 passes). T=1 is the plain 27B
+(adapters zeroed). Making this work on vLLM 0.34 required, among other things:
+
+- one compiled forward unit per T with its own code object, owner attributes and compile-cache
+  namespace (vLLM drops *all* dynamo guards, so T must be constant per compiled unit), each with its
+  own captured CUDA-graph set;
+- adapters are conditioned on (pass index, **remaining** passes), so one fold per k is prepared at
+  startup and swapped in place when a step's T changes (same buffer addresses → captured graphs stay
+  valid).
+
+Verified numerically: a per-request T=3 run matches the fixed-T=3 server (76.9% identical greedy
+tokens, mean |Δlogprob| 0.0028 — same-compiler noise).
+
+### 3. MTP speculative decoding on the quantized base
+
+`num_speculative_tokens=3` works on the Looped architecture once the Qwen3.5 MTP draft's
+`VocabParallelEmbedding` accepts `quant_config` (the INT6 checkpoint packs embeddings INT8) — patched
+in vLLM and mirrored in the plugin's `load_loop_adapters`. Acceptance ~2.3/4 at every T.
+
+### 4. Deployment (scripts, not plugin code)
+
+INT6-Flat base (fits 2×24 GB with room for KV), fp8_e4m3 KV cache + FlashInfer attention backend,
+AOT compile cache for ~100 s warm starts (keys separated per adapter topology), systemd unit +
+launcher — see [`hy4x/deploy/`](hy4x/deploy/) and [`hy4x/README.md`](hy4x/README.md).
+
+### Measured results (2× RTX 3090 24 GB, TP=2, INT6-Flat, MTP k=3, vLLM 0.34, 2026-12-02)
+
+| Metric | Result |
+|---|---|
+| Decode, T=1 (= plain 27B) | **~113 tok/s** single stream incl. prefill |
+| Decode, T=2 / T=3 / T=4 (`-tK` aliases) | **~80 / ~70 / ~57 tok/s** incl. prefill |
+| Prefill | ~2.9k tok/s |
+| Throughput @ 4 / 8 / 16 concurrent streams (T=1) | 382 / 366 / 361 tok/s |
+| Context | CTX 229,376; KV cache 236,544 tokens (fp8_e4m3); **211K-token prompt passes 2/2 needle retrieval** |
+| Warm start (AOT compile cache) | ~101 s (226 s without AOT) |
+
+Quality spot-check (same base model, 4 coding tasks, temp 0.2, 2026-12-01 — what the loops buy):
+
+| Task | Flat 27B INT6 (110–130 tok/s) | Flat Flash-Next (73 tok/s) | **Looped T=3** |
+|---|---|---|---|
+| T1 — write & pass an AVX2 kernel | pass | pass | pass |
+| T2 — find 2 injected bugs | fail | fail | **2/2** (TP2 run: 1/2, temp-0.2 variance) |
+| T3 — register a new ggml op | incomplete enumeration | incomplete enumeration | **complete** |
+| T4 — 24-fact write-up | 19/24 | 19/24 | **24/24** |
+
+In short: at T=1 you pay nothing and keep the flat model's speed; when a task is hard, one alias
+(or one `vllm_xargs` field) buys the extra depth.
+
+---
+
 ## Start Here — For Everyday AI Users (No Coding Needed)
 
 ### 1. Run on an Apple Silicon Mac (`24 GB+` RAM)
