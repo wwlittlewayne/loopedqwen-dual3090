@@ -81,7 +81,11 @@ cache (~10 GB in `~/.cache/vllm/`) is **not** needed — it is rebuilt on the fi
    patchers must be run against the fresh venv: `patch_looped_int6.py` (step 8) and
    `patch_vllm_mtp.py` (step 9) — without them a quantized INT6 checkpoint / MTP draft cannot load
    its packed `embed_tokens`.
-4. Download the base + adapter/MTP sidecar weights, then launch either via the systemd unit
+4. Download the base + adapter/MTP sidecar weights. The adapter is selected by the
+   `VLLM_LOOPED_CKPT` env var: unset = auto-downloaded from sliderforthewin (see the
+   env-var table in [`vllm_looped_qwen38/README.md`](../vllm_looped_qwen38/README.md));
+   the production launcher pins it to a local `ckpt_200.safetensors` copy instead.
+   Then launch either via the systemd unit
    (`deploy/qwen38-27b.service` + the two drop-ins; `20-no-flashinfer-sampler.conf` must not be
    removed) or directly with `deploy/launch_looped.sh serve <T> <omega> <TP> <base>`.
 5. Check `~/vllm-lp` has no `CUDA_HOME`/nvcc exported for the service; the NVRTC/Humming kernels
