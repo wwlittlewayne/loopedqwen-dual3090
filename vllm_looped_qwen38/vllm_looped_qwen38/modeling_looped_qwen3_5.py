@@ -60,6 +60,7 @@ from .layers import (
     rms_match,
     zero_loop_modules,
 )
+from . import runtime_t as _rt0
 from .loop_guards import (
     compute_thinking_token_mask,
     outlier_guarded_loopcd_hidden,
@@ -541,6 +542,7 @@ def _plan_layer_loras(
 
     def _stage(owner: nn.Module, attr: str, slices) -> None:
         mod = getattr(owner, attr)
+        slices = SlicedLoRALinear.shard_slices_for_tp(mod, slices)
         if isinstance(mod, SlicedLoRALinear):
             mod.validate_slices(slices, allow_partial=True)
             commits.append(lambda m=mod, s=slices: m.update_slices_(s, allow_partial=True))
@@ -672,11 +674,109 @@ def _attach_layer_loras(
         "inputs_embeds": 0,
     }
 )
+class _LoopedForwardT(nn.Module):
+    """hy4x: the looped forward with a CONSTANT number of passes, as its own compiled unit. Holds no parameters:
+    the owner's layers are referenced without registering them as submodules (so weight loading is unchanged)."""
+
+    def __init__(self, *, owner: "LoopedQwen3_5Model", k: int) -> None:
+        super().__init__()
+        object.__setattr__(self, "_owner", owner)
+        # hy4x: per-T attribute name -> distinct parameter paths -> distinct compile-cache keys per T
+        object.__setattr__(self, "_owner%d" % int(k), owner)
+        object.__setattr__(self, "_k", int(k))
+        import types as _types
+        self.forward = _types.MethodType(getattr(type(self), "_fwd_%d" % int(k)), self)
+
+    # hy4x: one method per T = one code object per T (see module docstring of per_request_t.py)
+    def _fwd_1(
+        self,
+        input_ids: torch.Tensor | None,
+        positions: torch.Tensor,
+        intermediate_tensors: IntermediateTensors | None = None,
+        inputs_embeds: torch.Tensor | None = None,
+    ) -> torch.Tensor | IntermediateTensors:
+        return getattr(self, "_owner1")._forward_T(1, input_ids, positions, intermediate_tensors, inputs_embeds)
+    def _fwd_2(
+        self,
+        input_ids: torch.Tensor | None,
+        positions: torch.Tensor,
+        intermediate_tensors: IntermediateTensors | None = None,
+        inputs_embeds: torch.Tensor | None = None,
+    ) -> torch.Tensor | IntermediateTensors:
+        return getattr(self, "_owner2")._forward_T(2, input_ids, positions, intermediate_tensors, inputs_embeds)
+    def _fwd_3(
+        self,
+        input_ids: torch.Tensor | None,
+        positions: torch.Tensor,
+        intermediate_tensors: IntermediateTensors | None = None,
+        inputs_embeds: torch.Tensor | None = None,
+    ) -> torch.Tensor | IntermediateTensors:
+        return getattr(self, "_owner3")._forward_T(3, input_ids, positions, intermediate_tensors, inputs_embeds)
+    def _fwd_4(
+        self,
+        input_ids: torch.Tensor | None,
+        positions: torch.Tensor,
+        intermediate_tensors: IntermediateTensors | None = None,
+        inputs_embeds: torch.Tensor | None = None,
+    ) -> torch.Tensor | IntermediateTensors:
+        return getattr(self, "_owner4")._forward_T(4, input_ids, positions, intermediate_tensors, inputs_embeds)
+    def _fwd_5(
+        self,
+        input_ids: torch.Tensor | None,
+        positions: torch.Tensor,
+        intermediate_tensors: IntermediateTensors | None = None,
+        inputs_embeds: torch.Tensor | None = None,
+    ) -> torch.Tensor | IntermediateTensors:
+        return getattr(self, "_owner5")._forward_T(5, input_ids, positions, intermediate_tensors, inputs_embeds)
+    def _fwd_6(
+        self,
+        input_ids: torch.Tensor | None,
+        positions: torch.Tensor,
+        intermediate_tensors: IntermediateTensors | None = None,
+        inputs_embeds: torch.Tensor | None = None,
+    ) -> torch.Tensor | IntermediateTensors:
+        return getattr(self, "_owner6")._forward_T(6, input_ids, positions, intermediate_tensors, inputs_embeds)
+    def _fwd_7(
+        self,
+        input_ids: torch.Tensor | None,
+        positions: torch.Tensor,
+        intermediate_tensors: IntermediateTensors | None = None,
+        inputs_embeds: torch.Tensor | None = None,
+    ) -> torch.Tensor | IntermediateTensors:
+        return getattr(self, "_owner7")._forward_T(7, input_ids, positions, intermediate_tensors, inputs_embeds)
+    def _fwd_8(
+        self,
+        input_ids: torch.Tensor | None,
+        positions: torch.Tensor,
+        intermediate_tensors: IntermediateTensors | None = None,
+        inputs_embeds: torch.Tensor | None = None,
+    ) -> torch.Tensor | IntermediateTensors:
+        return getattr(self, "_owner8")._forward_T(8, input_ids, positions, intermediate_tensors, inputs_embeds)
+
+    def forward(
+        self,
+        input_ids: torch.Tensor | None,
+        positions: torch.Tensor,
+        intermediate_tensors: IntermediateTensors | None = None,
+        inputs_embeds: torch.Tensor | None = None,
+    ) -> torch.Tensor | IntermediateTensors:
+        return self._owner._forward_T(self._k, input_ids, positions, intermediate_tensors, inputs_embeds)
+
+
+@support_torch_compile(
+    dynamic_arg_dims={
+        "input_ids": 0,
+        "positions": -1,
+        "intermediate_tensors": 0,
+        "inputs_embeds": 0,
+    },
+    # hy4x: with per-request T the outer model is a plain-Python dispatcher over the compiled _LoopedForwardT units
+    enable_if=lambda vc: not _rt0.per_request_enabled(),
+)
 class LoopedQwen3_5Model(Qwen3_5Model):
     def __init__(self, *, vllm_config: VllmConfig, prefix: str = "") -> None:
         super().__init__(vllm_config=vllm_config, prefix=prefix)
-        if get_tensor_model_parallel_world_size() != 1:
-            raise ValueError("LoopedQwen3_5Model currently requires tensor_parallel_size == 1")
+        # hy4x: tensor parallel is supported (LoRA slices are mapped onto the local shard in _stage)
         if get_pp_group().world_size != 1:
             raise ValueError("LoopedQwen3_5Model currently requires pipeline_parallel_size == 1")
 
@@ -722,6 +822,19 @@ class LoopedQwen3_5Model(Qwen3_5Model):
             if torch.cuda.is_available():
                 torch.cuda.empty_cache()
 
+        # hy4x: per-request pass count (opt-in: VLLM_LOOPED_PER_REQUEST=1) — patches GPUModelRunner in the worker process
+        from . import per_request_t as _prt
+        _prt.install()
+        if _rt0.per_request_enabled():
+            # one compiled forward unit per T = 1..num_passes (no parameters of their own)
+            # each T unit gets its own compile-cache namespace (same-shaped pieces of different units must not share keys)
+            from vllm.compilation.backends import set_model_tag
+            self._pert_fwd = nn.ModuleList()
+            for k in range(1, T + 1):
+                with set_model_tag("pert_T%d" % k):
+                    self._pert_fwd.append(_LoopedForwardT(owner=self, k=k))
+            _rt0.INNER_MODEL = self
+
         self._loop_adapters_loaded = False
         self._loras_topology_frozen = False
 
@@ -748,8 +861,12 @@ class LoopedQwen3_5Model(Qwen3_5Model):
             if ckpt_override is not None
             else self.loop_cfg.ckpt_path
         )
-        dev = self.embed_tokens.weight.device
-        dtype = self.embed_tokens.weight.dtype
+        # hy4x: a quantized embedding (compressed-tensors WNA16) has weight_packed/weight_scale instead of weight
+        emb_param = getattr(self.embed_tokens, "weight", None)
+        if emb_param is None:
+            emb_param = self.embed_tokens.weight_scale
+        dev = emb_param.device
+        dtype = emb_param.dtype
 
         if not target_ckpt:
             new_cfg = (
@@ -930,8 +1047,66 @@ class LoopedQwen3_5Model(Qwen3_5Model):
         self.cd_thinking_buf.fill_(1.0 if flag else 0.0)
         return flag
 
+    # ---- hy4x: per-request T — one fold of the adapters per k -------------------------------
+    _HY4X_BUF_NAMES = ("entry_a_t", "entry_b_t", "gs_eff", "gm_eff", "mix_a_t", "mix_b_t", "g_eff", "dk_eff", "gate")
+
+    def _hy4x_adapter_buffers(self) -> dict:
+        out = {}
+        for mname, mod in self.named_modules():
+            for bname, buf in mod.named_buffers(recurse=False):
+                if bname in self._HY4X_BUF_NAMES or bname.startswith(("a_t_", "b_t_")) or bname == "cd_omega_buf":
+                    out[mname + "." + bname] = buf
+        return out
+
+    def _hy4x_build_pass_profiles(self) -> None:
+        """Fold the adapters once per k = 1..T_alloc (the fold depends on the number of REMAINING passes) and keep
+        every folded state so a step can switch k in place. k = 1 is the plain base model (adapters zeroed)."""
+        if getattr(self, "_hy4x_profiles", None) is not None:
+            return
+        T_alloc = self.loop_cfg.num_passes
+        ckpt = self.loop_cfg.ckpt_path
+        omega = float(self.loop_cfg.loop_cd_omega)
+        prof = {}
+        for k in range(2, T_alloc + 1):
+            if k != self.loop_cfg.num_passes:
+                self.loop_cfg.num_passes = k
+                self.load_loop_adapters(ckpt_override=ckpt)
+            # the fixed-T servers use omega only from T >= 3 on
+            self.cd_omega_buf.fill_(omega if k >= 3 else 0.0)
+            prof[k] = {n: b.detach().clone() for n, b in self._hy4x_adapter_buffers().items()}
+        self._zero_all_adapters()
+        self.cd_omega_buf.zero_()
+        prof[1] = {n: b.detach().clone() for n, b in self._hy4x_adapter_buffers().items()}
+        self.loop_cfg.num_passes = T_alloc
+        self.load_loop_adapters(ckpt_override=ckpt)
+        self.cd_omega_buf.fill_(omega if T_alloc >= 3 else 0.0)
+        self._hy4x_profiles = prof
+        self._hy4x_loaded_k = T_alloc
+
+    def _hy4x_apply_profile(self, k: int) -> None:
+        """Swap the fold of k into the live adapter buffers (in place; CUDA-graph safe)."""
+        live = self._hy4x_adapter_buffers()
+        for n, t in self._hy4x_profiles[k].items():
+            live[n].copy_(t)
+        self._hy4x_loaded_k = int(k)
+
     def forward(
         self,
+        input_ids: torch.Tensor | None,
+        positions: torch.Tensor,
+        intermediate_tensors: IntermediateTensors | None = None,
+        inputs_embeds: torch.Tensor | None = None,
+    ) -> torch.Tensor | IntermediateTensors:
+        # hy4x: per-request pass count. With the feature on, dispatch to the compiled unit of this step's T
+        # (1 <= T <= allocated passes); with it off, T is the configured value and this method is the compiled unit.
+        T = _rt0.get_step_passes(self.loop_cfg.num_passes)
+        if _rt0.per_request_enabled():
+            return self._pert_fwd[T - 1](input_ids, positions, intermediate_tensors, inputs_embeds)
+        return self._forward_T(T, input_ids, positions, intermediate_tensors, inputs_embeds)
+
+    def _forward_T(
+        self,
+        T: int,
         input_ids: torch.Tensor | None,
         positions: torch.Tensor,
         intermediate_tensors: IntermediateTensors | None = None,
@@ -940,7 +1115,6 @@ class LoopedQwen3_5Model(Qwen3_5Model):
         cu_seqlens: Optional[torch.Tensor] = None,
         query_start_loc: Optional[torch.Tensor] = None,
     ) -> torch.Tensor | IntermediateTensors:
-        T = self.loop_cfg.num_passes
         if T <= 1:
             return super().forward(input_ids, positions, intermediate_tensors, inputs_embeds)
 
@@ -1107,6 +1281,8 @@ class LoopedQwen3_5ForCausalLM(Qwen3_5ForCausalLMBase):
         loader = AutoWeightsLoader(self)
         loaded = loader.load_weights(weights, mapper=self.hf_to_vllm_mapper)
         self.model.load_loop_adapters()
+        if _rt0.per_request_enabled():
+            self.model._hy4x_build_pass_profiles()
         # Wrapping coda / loop projections in `SlicedLoRALinear` shifts their parameter
         # qualnames from `...proj.weight` to `...proj.base.weight`; register the shifted
         # qualnames in `loaded` so `DefaultModelLoader.track_weights_loading` verifies cleanly.

@@ -191,7 +191,6 @@ Full implementation recipes and architectural notes live in **[`docs/TO_EXPLORE.
 2. **CUDA-Graph `LoopedQwen3_5MTP` Speculator in `vllm_looped_qwen38`:** Wiring our calibrated `model-mtp.safetensors` (`pre_norm` `L63` hidden state) into `vLLM`'s `--speculative-config '{"method": "mtp", "num_speculative_tokens": 3}'` (with `num_speculative_tokens_per_batch_size` auto-disabling above `BS=8`) for **`2×+` faster single-user (`BS=1..4`) CUDA `tok/s`**.
 3. **Adaptive Per-Token / Per-Chunk Depth (`T=2` vs. `T=3 + LoopCD`):** Using latent step norms (`||m_1 - m_0|| / ||m_1||`) to exit boilerplate tokens early while keeping `T=3 + LoopCD` on hard reasoning steps.
 4. **Training `Looped Qwen3.8-Flash-Next` (`qwen4_exp` 125B-A6B MoE):** Full MLX + `vLLM` loop infrastructure is already merged and unit-tested ([`docs/QWEN38_FLASH_LOOP_DESIGN.md`](docs/QWEN38_FLASH_LOOP_DESIGN.md)) and ready for Stage 1/2 training runs.
-5. **Problem-Selective Deep Recurrence (`T=4..8`):** AIME 2025 improved from `22/30` (`T=1`) to `26/30` (`T=4/5`), with `T=4` using ~51% fewer output tokens. Explore dedicated six- and eight-pass training on hard mathematics, algorithmic coding, multi-file debugging and latent state tracking. Compare against matched shallow training and equal-compute longer textual reasoning before enabling difficulty-based escalation. Six/eight-pass gains remain unverified. See the [experiment design](docs/TO_EXPLORE.md#5-problem-selective-deep-recurrence-t48) and [prior depth sweep](docs/V4_DEEP_PLAN.md).
 
 ---
 

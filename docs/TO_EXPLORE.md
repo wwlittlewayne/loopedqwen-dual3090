@@ -60,28 +60,3 @@ Inspired by [`Moissanite-Labs/siliqwen`](https://github.com/Moissanite-Labs/sili
 **Goal:** Validate whether looping middle MoE + QSA + 4-stream Hyper-Connection blocks yields the same `-50%+` `<think>` compression on a `6B`-active sparse model (`140+ tok/s` on M5 Max).
 
 - Complete MLX training + MTP/DFlash2 code ([`qwen4_exp_mlx.py`](../qwen4_exp_mlx.py), [`looped_qwen38_flash.py`](../looped_qwen38_flash.py), [`scripts/train_flash_loop.py`](../scripts/train_flash_loop.py)) and zero-fork `vLLM` serving ([`modeling_looped_qwen4_exp.py`](../vllm_looped_qwen38/vllm_looped_qwen38/modeling_looped_qwen4_exp.py)) are already implemented and invariant-tested (`tests/test_flash_loop_invariants.py`, `tests/test_vllm_flash_plugin.py`) — see [`docs/QWEN38_FLASH_LOOP_DESIGN.md`](QWEN38_FLASH_LOOP_DESIGN.md).
-
----
-
-## 5. Problem-Selective Deep Recurrence (`T=4..8`)
-
-**Goal:** Establish whether training for six to eight core passes provides additional reasoning capability on difficult, genuinely sequential problems, rather than increasing depth for every request. Keep the existing fast `T=2/3` adapters as the default until a deeper specialist demonstrates a quality/cost advantage.
-
-**Evidence:** The [completed v3 Gate 0 depth sweep](V4_DEEP_PLAN.md) on BF16 Qwen3.8-27B (30 AIME 2025 problems, 24k token cap) reported:
-
-| Total core passes (`T`) | 1 | 2 | 3 | 4 | 5 |
-|---|---:|---:|---:|---:|---:|
-| AIME 2025 correct | 22/30 | 23/30 | 24/30 | 26/30 | 26/30 |
-| Accuracy | 73.3% | 76.7% | 80.0% | 86.7% | 86.7% |
-
-At `T=4`, mean generated tokens fell from 19,567 to 9,605 (~51% fewer than stock). `T=5` retained the accuracy with a clamped adapter slot beyond the trained `T=4` horizon. This is promising but small-sample evidence, not proof of statistical significance, monotonic scaling to `T=6/8`, or a wall-clock speedup. AIME 2024 was near saturation, and HumanEvalFix at `T=4/5` still trailed stock despite recovering from the `T=2` regression. The deeper-training roadmap already exists in [`V4_DEEP_PLAN.md`](V4_DEEP_PLAN.md); this is a targeted evaluation and deployment extension of it.
-
-**Experiment design:**
-
-- First sweep the existing checkpoint at `T=1,2,3,4,5,6,8` (where runtime/cache support and repeated-slot semantics are validated). Record failures or instability rather than treating extrapolation as trained capability. Then train a separate depth-conditioned `T=4..8` specialist with explicit six- and eight-pass supervision; compare to a matched `T=2/3` training control and the current adapter. Preserve the shallow operating point via retention or separate adapter selection.
-- Prioritize held-out hard competition mathematics (AIME and HMMT), difficult algorithmic coding (hard LiveCodeBench and held-out kernel optimization), multi-file bug localization/repair, and controlled state-tracking, pointer-chasing and execution simulation with increasing chain lengths. Include a latent-only version with a verified answer-only protocol so textual chain-of-thought cannot conceal a ceiling effect. Do not use scored evaluation items as training data.
-- Compare identical problems, checkpoints, precision, sampling policies and token caps; report paired per-problem wins/losses and uncertainty over independent tasks and repeated samples. Run both fixed output-token-budget and matched total-compute/wall-clock comparisons against shallower models allowed longer textual reasoning. Record cap hits, total generated tokens, effective layer visits, latency and memory. Keep LoopCD off for the initial depth comparison; tune it separately on validation data.
-- Test difficulty-aware escalation only if deeper passes yield repeatable held-out gains: start with request-level selection of `T=2/3` vs `T=4/6/8`, using a held-out routing policy or calibrated uncertainty signal. Compare against fixed-depth and random-routing baselines at equal mean compute. Token-level escalation requires correct pass-specific KV/GDN state handling.
-- Evaluate low-depth drafting/high-depth verification (e.g. [Floodgates](https://www.alphaxiv.org/abs/2611.33896)) as an independent performance experiment, including acceptance rates and end-to-end latency against existing MTP. Do not trade verifier correctness for speed.
-
-**Go/no-go:** Promote deeper recurrence only for task families with reproducible gains over both the current shallow adapter and equal-budget textual reasoning; otherwise retain it as an experimental mode. Six- and eight-pass accuracy gains remain unverified.

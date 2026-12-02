@@ -43,8 +43,3 @@ vllm serve Qwen/Qwen3.8-27B-FP8 \
 | `VLLM_LOOPED_CLAMP_PASS_IDX` | *(unset)* | Optional integer cap on pass-conditioning slot index (parsed once at config load) |
 
 > **Mixed thinking/non-thinking batches:** `set_loop_cd_thinking(bool)` (and `VLLM_LOOPED_THINKING`) is an engine-wide global batch toggle meant for homogeneous batches or offline eval sweeps. Pass an explicit `thinking_mask` tensor to `ForCausalLM.forward(...)` / `Model.forward(...)` to override `cd_thinking_buf` per token (even when `set_loop_cd_thinking(False)` is active). When `VLLM_LOOPED_THINK_START_ID` + `VLLM_LOOPED_THINK_END_ID` are set, `compute_thinking_token_mask` resets state at packed-batch sequence boundaries (`positions == 0`, backwards position drops, or `cu_seqlens`) and activates `LoopCD-Hidden` only inside visible `<think>...</think>` spans (tagless decode continuations at `positions > 0` stay gated off unless an explicit `thinking_mask` is supplied).
-
-### Multi-Node Ray / Merged DGX Spark Note
-When serving across multi-node Ray clusters (e.g. merged `128 GB` DGX Sparks), pass:
-`VLLM_RAY_EXTRA_ENV_VAR_PREFIXES_TO_COPY="VLLM_LOOPED_,CUDA_,NCCL_,GLOO_,TP_,PYTORCH_,TORCH_,FLASHINFER_"`
-so remote Ray workers inherit `VLLM_LOOPED_*` environment variables on all TP ranks.

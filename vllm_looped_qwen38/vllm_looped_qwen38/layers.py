@@ -488,6 +488,14 @@ class SlicedLoRALinear(nn.Module):
         self.validate_base_slices(base, slices)
         self.base = base
         self.fp32_eval = fp32_eval
+        # hy4x: row-parallel targets under TP add a per-rank partial delta that must be summed
+        from vllm.model_executor.layers.linear import RowParallelLinear
+
+        self._needs_reduce = bool(
+            isinstance(base, RowParallelLinear)
+            and int(getattr(base, "tp_size", 1) or 1) > 1
+            and getattr(base, "reduce_results", True)
+        )
         # Tell vLLM fusion passes to pass unquantized Tensor inputs to this wrapper,
         # and intentionally omit `quant_method` so `process_weights_after_loading`
         # runs only on `self.base` (never passing this wrapper as a LinearBase).
@@ -511,6 +519,79 @@ class SlicedLoRALinear(nn.Module):
             if base is not None:
                 return getattr(base, name)
             raise
+
+    @staticmethod
+    def shard_slices_for_tp(
+        base: nn.Module,
+        slices: Sequence[Tuple[int, int, torch.Tensor, torch.Tensor]],
+    ) -> List[Tuple[int, int, torch.Tensor, torch.Tensor]]:
+        """hy4x: map full-dimension slice ranges onto this rank's shard of a tensor-parallel vLLM linear.
+
+        Column-parallel targets (``QKVParallelLinear`` / ``MergedColumnParallelLinear``) split every
+        output section evenly over TP and concatenate the rank's sections, so a full-dim position p
+        inside section k maps to local ``sum_{i<k} size_i/tp + (p - offset_k)/tp``; only ``b_t``
+        (``[rank, width]``) is cut. Row-parallel targets (``RowParallelLinear``) split the contraction
+        dim: rank r sees ``x[..., r*per:(r+1)*per]``, so ``a_t`` (``[in, rank]``) is cut to the local
+        input rows and the per-rank partial deltas add up in the all-reduce ``forward`` applies.
+        """
+        # hy4x: hot-reload re-stages onto an existing wrapper (per-k adapter folds); shard on the vLLM linear underneath
+        if isinstance(base, SlicedLoRALinear):
+            base = base.base
+        tp = int(getattr(base, "tp_size", 1) or 1)
+        if tp <= 1:
+            return list(slices)
+        tp_rank = int(getattr(base, "tp_rank", 0))
+        from vllm.model_executor.layers.linear import RowParallelLinear
+
+        if isinstance(base, RowParallelLinear):
+            per = int(base.input_size_per_partition)
+            a0 = tp_rank * per
+            return [(int(s), int(e), a_t[a0:a0 + per, :], b_t) for s, e, a_t, b_t in slices]
+
+        sizes = [int(x) for x in getattr(base, "output_sizes", [])]
+        if not sizes:
+            raise ValueError(f"Cannot map LoRA slices onto {type(base).__name__}: no output_sizes")
+
+        out = []
+        for s, e, a_t, b_t in slices:
+            s, e = int(s), int(e)
+            # Per section: overlap of [s, e) with the section, intersected with this rank's shard of it.
+            # A slice spanning several sections yields several pieces that are NOT contiguous in the full
+            # tensor (other ranks' shards lie in between), so cut each piece and concatenate.
+            pieces: List[torch.Tensor] = []
+            lstart = None
+            off_full = off_local = 0
+            for sz in sizes:
+                if sz % tp:
+                    raise ValueError(f"Section size {sz} not divisible by tp={tp}")
+                loc = sz // tp
+                o_s, o_e = max(s, off_full), min(e, off_full + sz)
+                if o_e > o_s:
+                    g_s = max(o_s, off_full + tp_rank * loc)
+                    g_e = min(o_e, off_full + (tp_rank + 1) * loc)
+                    for pos in (o_s, o_e, g_s, g_e):
+                        if (pos - off_full) % tp:
+                            raise ValueError(
+                                f"LoRA slice bound {pos} is not TP-aligned (section {off_full}+{sz}, tp={tp})"
+                            )
+                    if lstart is None:
+                        lstart = off_local + (o_s - off_full) // tp
+                    if g_e > g_s:
+                        pieces.append(b_t[:, g_s - s:g_e - s])
+                off_full += sz
+                off_local += loc
+            if lstart is None or not pieces:
+                raise ValueError(f"LoRA slice ({s}, {e}) has no overlap with rank {tp_rank}'s shard")
+            out.append((lstart, lstart + sum(p.shape[1] for p in pieces), a_t, torch.cat(pieces, dim=1)))
+        return out
+
+    def _maybe_all_reduce(self, delta: torch.Tensor) -> torch.Tensor:
+        """hy4x: sum the per-rank partial LoRA deltas of a row-parallel target (TP only)."""
+        if not getattr(self, "_needs_reduce", False):
+            return delta
+        from vllm.distributed import get_tp_group
+
+        return get_tp_group().all_reduce(delta)
 
     @torch.no_grad()
     def zero_slices_(self) -> None:
@@ -613,6 +694,7 @@ class SlicedLoRALinear(nn.Module):
                 delta = ((x.float() @ a_t.float()) @ b_t.float()).to(out.dtype)
             else:
                 delta = (x @ a_t.to(x.dtype)) @ b_t.to(x.dtype)
+            delta = self._maybe_all_reduce(delta)
             out = out + delta
             return (out, bias) if is_tuple else out
 
@@ -627,6 +709,7 @@ class SlicedLoRALinear(nn.Module):
                 delta = ((x.float() @ a_t.float()) @ b_t.float()).to(out.dtype)
             else:
                 delta = (x @ a_t.to(x.dtype)) @ b_t.to(x.dtype)
+            delta = self._maybe_all_reduce(delta)
             out[..., start:end] = out[..., start:end] + delta
         return (out, bias) if is_tuple else out
 
