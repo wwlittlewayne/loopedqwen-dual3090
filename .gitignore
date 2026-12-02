@@ -142,3 +142,5 @@
 /runs/python_bench_*/web_tools/*
 !/runs/python_bench_pilot/web_tools/*.result
 !/runs/python_bench_sweep/web_tools/*.result
+!/hy4x/
+/hy4x/**/__pycache__/
