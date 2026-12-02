@@ -27,6 +27,10 @@ deployment (plugin installed editable at `~/loopedqwen-src`):
 
 ## `deploy/` — production service files
 
+Repo copies are sanitized: `$HOME` / `%h` placeholders instead of the real user home; set `User=`
+in the unit (or hardcode paths) when deploying.
+
+* `qwen38-27b.service` — systemd unit (sanitized with `%h` = home of `User=`)
 * `launch_looped.sh` — launcher (serves with MTP + per-request T; runs with
   `VLLM_USE_AOT_COMPILE=0` because the AOT compile cache is keyed without T;
   adds the `-tK` aliases as served names).
@@ -40,3 +44,32 @@ Production on VM105 as of 2026-12-02: `qwen3.8-27b` (T=1, ~113 tok/s
 single-stream incl. prefill) with aliases `qwen3.8-27b-t2/-t3/-t4`
 (~80/70/57 tok/s), MTP `num_speculative_tokens=3`, KV cache 236,544 tokens,
 211K-token prompt passes needle retrieval 2/2.
+
+## Environment (tested combination)
+
+| component | version / notes |
+|---|---|
+| GPU / OS | 2× RTX 3090 (sm_86, TP=2), Ubuntu 24.04, CUDA 13 runtime |
+| Python venv | `~/vllm-lp` (Python 3.12) |
+| vLLM | **0.34.0** (the per-T compile-unit design is 0.34-specific) |
+| torch | 2.10-era cu13 build pulled in by vLLM |
+| `flashinfer-cubin` | 0.7.3 |
+| `flashinfer-jit-cache-sm80` | 0.7.3+cu130 ("sm80" covers all sm8x) |
+| `flashinfer-jit-cache` (shim) | 0.7.3+cu130 — **required**: without it `import flashinfer` fails with `module 'flashinfer_jit_cache' has no attribute '__version__'` |
+| weights | INT6-Flat (AutoRound) 27B base + the adapter/MTP sidecar from [`sliderforthewin/Looped-Qwen3.8-27B`](https://huggingface.co/sliderforthewin/Looped-Qwen3.8-27B) |
+| KV cache | `fp8_e4m3` needs the FLASHINFER attention backend on sm86 (`30-fp8-kv.conf`); FlashInfer sampler must stay OFF (`20-no-flashinfer-sampler.conf`, its JIT would need nvcc inside the service) |
+
+## Reproducing from scratch
+
+1. Create the venv and install vLLM 0.34.0 + the three flashinfer packages above.
+2. Clone this repo and install the plugin editable: `pip install -e ./vllm_looped_qwen38`.
+3. Patchers: everything under `patchers/` that targets the **plugin** is already applied to the
+   sources in this repo (re-running them is a no-op and `--check` passes). The two **vLLM-side**
+   patchers must be run against the fresh venv: `patch_looped_int6.py` (step 8) and
+   `patch_vllm_mtp.py` (step 9) — without them a quantized INT6 checkpoint / MTP draft cannot load
+   its packed `embed_tokens`.
+4. Download the base + adapter/MTP sidecar weights, then launch either via the systemd unit
+   (`deploy/qwen38-27b.service` + the two drop-ins; `20-no-flashinfer-sampler.conf` must not be
+   removed) or directly with `deploy/launch_looped.sh serve <T> <omega> <TP> <base>`.
+5. Check `~/vllm-lp` has no `CUDA_HOME`/nvcc exported for the service; the NVRTC/Humming kernels
+   use the loader path the launcher sets, not a toolkit.

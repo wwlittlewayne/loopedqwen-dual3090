@@ -1,0 +1,42 @@
+# hy4x production unit (sanitized: %h expands to the home dir of User=; set User= to your username,
+# or hardcode your paths). Deploy as /etc/systemd/system/qwen38-27b.service with the drop-ins in
+# this directory, then `systemctl daemon-reload && systemctl enable --now qwen38-27b.service`.
+[Unit]
+Description=Qwen3.8-27B Looped (vLLM 0.34 plugin: INT6 TP2 + MTP + per-request loop count; port 8081; served as qwen3.8-27b)
+After=network-online.target mnt-aimodels.mount
+Requires=mnt-aimodels.mount
+Wants=network-online.target
+
+[Service]
+# Prevent systemd from wiping POSIX shm segments on service stop (vLLM ShmRingBuffer crash)
+RemoveIPC=no
+Type=simple
+User=youruser
+WorkingDirectory=%h
+# mnt-aimodels.mount: remove both lines above it if the base weights live on a local disk.
+# No CUDA_HOME and no nvcc on PATH on purpose: with nvcc visible vLLM enables FlashInfer JIT, which fails to build in
+# this venv (nvcc 13.0 vs CCCL 13.3). The launcher puts the venv's cu13/lib on the loader path for NVRTC (Humming kernels).
+Environment=FLASHINFER_DISABLE_VERSION_CHECK=1
+Environment=PATH=%h/vllm-lp/bin:/usr/local/bin:/usr/bin:/bin
+Environment=LD_LIBRARY_PATH=%h/vllm-lp/lib/python3.12/site-packages/nvidia/cu13/lib
+# Lock the 27B to its two GPUs by UUID (never by index - see the index-vs-CUDA-order trap in the docs)
+Environment=CUDA_VISIBLE_DEVICES=GPU-564b340a-a63b-e450-df3f-6a09d754d0d2,GPU-ba6b424f-f4af-735a-756c-e067f0c5e920
+Environment=CUDA_DEVICE_ORDER=PCI_BUS_ID
+# hy4x launcher switches (see launch_looped.sh): port/name unchanged vs the old plain 27B so a gateway keeps working.
+# CTX/EXTRA_ARGS below are overridden by 30-fp8-kv.conf (fp8 KV + FLASHINFER backend + tool calling @ CTX 229376).
+Environment=PORT=8081
+Environment=SERVED_NAME=qwen3.8-27b
+Environment=PERT=1
+Environment=PERT_DEFAULT=1
+Environment=SPEC_K=3
+Environment=CTX=131072
+Environment=SEQS=4
+Environment=UTIL=0.97
+Environment=AOT=1
+ExecStart=/bin/bash %h/launch_looped.sh serve 4 0.15 2 int6
+Restart=on-failure
+RestartSec=15
+TimeoutStopSec=180
+
+[Install]
+WantedBy=multi-user.target

@@ -14,7 +14,7 @@
 # recommended: PERT=1 SPEC_K=3 CTX=16384 SEQS=16 bash ~/launch_looped.sh start 4 0.15 2 int6
 # GPU rule: one big model per GPU — `start` stops the default 27B service first and waits until VRAM is free.
 set -u
-V=/home/zhouwen/vllm-lp
+V=$HOME/vllm-lp
 # CUDA toolkit shipped inside the venv (pip cuda-toolkit). Humming (6-bit WNA16 kernels of the INT6 base) JIT-compiles
 # with NVRTC and needs libnvrtc-builtins.so.13.0 on the loader path -> put cu13/lib on LD_LIBRARY_PATH.
 # Do NOT export CUDA_HOME / put nvcc on PATH: that enables FlashInfer JIT, whose build fails because the venv's
@@ -26,7 +26,7 @@ CKPT=/mnt/aimodels/models/looped-qwen3.8-27b/v3.1/ckpt_200.safetensors
 DEV_PORT=8083
 PORT=${PORT:-$DEV_PORT}
 SERVED_NAME=${SERVED_NAME:-looped-qwen3.8-27b}
-LOG=/home/zhouwen/looped-vllm.log
+LOG=$HOME/looped-vllm.log
 GPU0=GPU-564b340a-a63b-e450-df3f-6a09d754d0d2
 health() { curl -s -o /dev/null -w '%{http_code}' --max-time 4 "http://127.0.0.1:$1/health"; }
 gpu_used() { nvidia-smi --query-gpu=memory.used --format=csv,noheader,nounits | awk '{s+=$1} END{print s+0}'; }
